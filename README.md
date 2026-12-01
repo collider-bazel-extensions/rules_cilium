@@ -40,7 +40,7 @@ rule is platform-independent (just kubectl + a static YAML). See
 ## Installation
 
 ```python
-bazel_dep(name = "rules_cilium", version = "0.1.3")
+bazel_dep(name = "rules_cilium", version = "0.2.0")
 ```
 
 That's all: rules_cilium's own `MODULE.bazel` pins Cilium 1.16.5 and registers the toolchain. To pin a version yourself, set it in your root module:
@@ -52,6 +52,40 @@ use_repo(cilium, "cilium")
 ```
 
 The root module's `cilium.version()` tags override rules_cilium's own by `name` (default `"cilium"`); other modules' tags are ignored. Before v0.1.2 the root had to set it, or resolution failed with `does not generate repository "cilium"`. An extra `register_toolchains("@cilium//:all")` in your root is harmless but no longer needed.
+
+### A Cilium version rules_cilium does not bundle
+
+Each bundled version is a manifest pre-rendered from the upstream chart. To
+use another version without waiting for a release, render its manifest
+yourself, commit it, and pass it with its sha256 (since v0.2.0):
+
+```python
+cilium = use_extension("@rules_cilium//:extensions.bzl", "cilium")
+cilium.version(
+    version = "1.18.4",
+    manifest = "//third_party/cilium:cilium-1.18.4.yaml",
+    manifest_sha256 = "<sha256 of the file>",
+)
+use_repo(cilium, "cilium")
+```
+
+The sha256 is checked when the `@cilium` repo is fetched; a mismatch fails
+the build, naming the file. A version that is neither bundled nor supplied
+with a `manifest` is refused. Render with the same settings as the bundled
+manifests so `cilium_install` and `cilium_health_check` behave the same:
+
+```bash
+helm repo add cilium https://helm.cilium.io
+helm template cilium cilium/cilium --version 1.18.4 --namespace kube-system \
+    --kube-version 1.32.0 --set hubble.enabled=false --include-crds \
+    > cilium-1.18.4.yaml
+sha256sum cilium-1.18.4.yaml
+```
+
+(`tools/BUILD.bazel` explains each flag.)
+
+A `manifest` can also replace the bundled render of a bundled version, for
+example to change chart values.
 
 `rules_cilium` is **Bzlmod-only** in v0.1. Until it lands in BCR, consume
 via `archive_override` or a git pin pointing at a tag. The release archive
@@ -235,7 +269,8 @@ kindnet would silently let traffic through.
 | Field | Type | Description |
 |---|---|---|
 | `version` | `string` | Cilium version, e.g. `"1.16.5"` |
-| `manifest` | `File` | The pre-rendered, sha256-verified manifest (chart rendered with `--kube-version 1.32.0 --set hubble.enabled=false`). |
+| `manifest` | `File` | The pre-rendered, sha256-verified manifest (chart rendered with `--kube-version 1.32.0 --set hubble.enabled=false`), or the one supplied with `cilium.version(manifest = ...)`. |
+| `manifest_sha256` | `string` | sha256 of `manifest`. |
 | `namespace` | `string` | Always `"kube-system"` (the chart targets it by default). |
 
 ---
@@ -244,7 +279,7 @@ kindnet would silently let traffic through.
 
 | Component | Status | Notes |
 |---|---|---|
-| Cilium manifest | Fully hermetic. Pre-rendered by `tools/render_cilium.sh` from the upstream helm chart and committed under `private/manifests/`. sha256 pinned in `private/versions.bzl`. | Update via `bash tools/render_cilium.sh <version> --update`. Requires host `helm` 3.x — only at maintainer side. |
+| Cilium manifest | Fully hermetic. Pre-rendered by `tools/render_cilium.sh` from the upstream helm chart and committed under `private/manifests/`. sha256 pinned in `private/versions.bzl`. A consumer-supplied manifest is sha256-checked at fetch. | Update via `bash tools/render_cilium.sh <version> --update`. Requires host `helm` 3.x — only at maintainer side. |
 | `kubectl` | **Not vendored.** v0.1 honors `$KUBECTL` env (set by `rules_kind`'s per-cluster env file) and falls back to `$PATH`. | Future: bundle a hermetic kubectl via toolchain. |
 | Target cluster | Out of scope — bring your own (`rules_kind`, real cluster, etc.). | The rule reads `KUBECONFIG` from env. |
 | Cilium container images | **Pulled at runtime** by the cluster's nodes. Not pre-loaded. | Future: optional `images = [...]` attr for pre-loading via `kind_cluster.images`. |

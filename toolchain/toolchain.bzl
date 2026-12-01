@@ -12,6 +12,7 @@ def _toolchain_impl(ctx):
     info = CiliumInfo(
         version = ctx.attr.version,
         manifest = ctx.file.manifest,
+        manifest_sha256 = ctx.attr.manifest_sha256,
         namespace = ctx.attr.namespace,
     )
     return [
@@ -25,8 +26,9 @@ cilium_toolchain = rule(
         "version": attr.string(mandatory = True),
         "manifest": attr.label(allow_single_file = True, mandatory = True),
         "manifest_sha256": attr.string(
-            doc = "Recorded for diagnostics; sha256 verification happens at " +
-                  "manifest-render time, not at toolchain resolution.",
+            doc = "sha256 of `manifest`, reported in `CiliumInfo`. A bundled " +
+                  "manifest is verified at render time, a consumer-supplied " +
+                  "one when its hub repo is fetched.",
         ),
         "namespace": attr.string(
             default = "kube-system",
