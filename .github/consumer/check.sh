@@ -5,8 +5,12 @@
 #      against rules_cilium's own pinned version
 #   2. the same tag twice in the root resolves
 #   3. a root adding another name keeps rules_cilium's own @cilium
-#   4. an unsupported version fails, naming cilium.version
+#   4. an unsupported version fails, naming cilium.version and manifest
 #   5. @rules_cilium//... loads (tests/ and tools/ are not shipped)
+#   6. a version absent from CILIUM_VERSIONS, with a supplied manifest and
+#      sha256, builds and the hub records that version, sha and file
+#   7. a supplied manifest with the wrong sha256 fails, naming the file
+#   8. a supplied manifest without manifest_sha256 fails, naming the attr
 # Usage: .github/consumer/check.sh <scratch dir>
 set -euo pipefail
 repo="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -72,10 +76,58 @@ cilium.version(version = "0.0.1")')"
 if (cd "$c" && bazel mod deps) > "$work/unsupported.out" 2>&1; then
     echo "FAIL: unsupported version resolved" >&2; exit 1
 fi
-grep -q 'cilium.version(version = "0.0.1") is not supported' "$work/unsupported.out" || {
+grep -q 'cilium.version(version = "0.0.1") is not supported.*manifest_sha256' "$work/unsupported.out" || {
     cat "$work/unsupported.out" >&2; echo "FAIL: unsupported version: wrong error" >&2; exit 1; }
 echo "PASS: unsupported version fails clearly"
 
 # 5. //... loads.
 (cd "$work/untagged" && bazel query @rules_cilium//... >/dev/null)
 echo "PASS: @rules_cilium//... loads"
+
+# Supplied manifests: rules_cilium's own render, vendored under another
+# version number, stands in for a consumer-rendered one.
+supplied() { # <name> <manifest_sha256 line or empty>
+    local c
+    c="$(consumer "$1" "cilium = use_extension(\"@rules_cilium//:extensions.bzl\", \"cilium\")
+cilium.version(
+    version = \"1.99.0\",
+    manifest = \"//manifests:cilium-1.99.0.yaml\",
+    $2
+)
+use_repo(cilium, \"cilium\")")"
+    mkdir -p "$c/manifests"
+    cp "$src/private/manifests/cilium-$own_version.yaml" "$c/manifests/cilium-1.99.0.yaml"
+    echo 'exports_files(["cilium-1.99.0.yaml"])' > "$c/manifests/BUILD.bazel"
+    echo "$c"
+}
+manifest_sha="$(sha256sum "$src/private/manifests/cilium-$own_version.yaml" | cut -d' ' -f1)"
+
+# 6. A version outside the table, with a manifest and its sha.
+c="$(supplied supplied "manifest_sha256 = \"$manifest_sha\",")"
+(cd "$c" && bazel build //:cilium)
+got="$(hub_version "$c" cilium)"
+[[ "$got" == "1.99.0" ]] || { echo "FAIL: supplied consumer got '$got', want 1.99.0" >&2; exit 1; }
+base="$(cd "$c" && bazel info output_base)"
+grep -q "manifest_sha256 = \"$manifest_sha\"" "$base/external/rules_cilium++cilium+cilium/BUILD.bazel" || {
+    echo "FAIL: supplied consumer's hub does not record the manifest sha" >&2; exit 1; }
+cmp -s "$c/manifests/cilium-1.99.0.yaml" "$base/external/rules_cilium++cilium+cilium/cilium-1.99.0.yaml" || {
+    echo "FAIL: supplied consumer's hub does not hold the supplied manifest" >&2; exit 1; }
+echo "PASS: supplied manifest selects cilium 1.99.0"
+
+# 7. The wrong sha fails, naming the file.
+c="$(supplied badsha 'manifest_sha256 = "0000000000000000000000000000000000000000000000000000000000000000",')"
+if (cd "$c" && bazel build //:cilium) > "$work/badsha.out" 2>&1; then
+    echo "FAIL: a manifest with the wrong sha256 built" >&2; exit 1
+fi
+grep -q "manifests:cilium-1.99.0.yaml has sha256 $manifest_sha" "$work/badsha.out" || {
+    cat "$work/badsha.out" >&2; echo "FAIL: bad sha256: wrong error" >&2; exit 1; }
+echo "PASS: a manifest sha256 mismatch fails, naming the file"
+
+# 8. A manifest without its sha.
+c="$(supplied nosha "")"
+if (cd "$c" && bazel mod deps) > "$work/nosha.out" 2>&1; then
+    echo "FAIL: a manifest without manifest_sha256 resolved" >&2; exit 1
+fi
+grep -q 'needs manifest_sha256' "$work/nosha.out" || {
+    cat "$work/nosha.out" >&2; echo "FAIL: missing sha256: wrong error" >&2; exit 1; }
+echo "PASS: a manifest without manifest_sha256 fails clearly"
